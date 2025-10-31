@@ -14,7 +14,13 @@ function useWebSocket(room, onMessage) {
     if (!room) return;
     const base = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000';
     const wsUrl = base.replace('http', 'ws').replace('https', 'wss') + `/ws/${room}`;
-    const ws = new WebSocket(wsUrl);
+    let ws;
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch (e) {
+      setConnected(false);
+      return;
+    }
     wsRef.current = ws;
 
     ws.onopen = () => setConnected(true);
@@ -43,7 +49,22 @@ function useWebSocket(room, onMessage) {
   return { send, connected };
 }
 
+function useCountdown(deadlineTs, seconds) {
+  const [now, setNow] = useState(Date.now() / 1000);
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now() / 1000), 200);
+    return () => clearInterval(id);
+  }, [deadlineTs]);
+  if (!deadlineTs) return seconds;
+  return Math.max(0, Math.ceil(deadlineTs - now));
+}
+
 export default function App() {
+  const backendBase = useMemo(() => import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000', []);
+
+  const [backendStatus, setBackendStatus] = useState('checking'); // checking | ok | down
+  const [errorMsg, setErrorMsg] = useState('');
+
   const [room, setRoom] = useState('');
   const [playerName, setPlayerName] = useState('');
   const [playerId, setPlayerId] = useState(null);
@@ -64,6 +85,27 @@ export default function App() {
     turnSeconds: TURN_SECONDS,
   });
 
+  // Check backend health once on load and every 10s while in lobby
+  useEffect(() => {
+    let timer;
+    const ping = async () => {
+      try {
+        const res = await fetch(`${backendBase}/health`);
+        if (res.ok) {
+          setBackendStatus('ok');
+          setErrorMsg('');
+        } else {
+          setBackendStatus('down');
+        }
+      } catch (e) {
+        setBackendStatus('down');
+      }
+    };
+    ping();
+    timer = setInterval(ping, 10000);
+    return () => clearInterval(timer);
+  }, [backendBase]);
+
   const { send, connected } = useWebSocket(room, (msg) => {
     if (msg.type === 'state') {
       setState(msg.payload);
@@ -72,28 +114,25 @@ export default function App() {
       if (msg.payload.name && msg.payload.name !== playerName) {
         setPlayerName(msg.payload.name);
       }
+    } else if (msg.type === 'error') {
+      setErrorMsg(msg.payload?.message || 'An error occurred.');
     }
   });
 
   const timeLeft = useCountdown(state.turnDeadlineTs, state.turnSeconds);
 
-  function useCountdown(deadlineTs, seconds) {
-    const [now, setNow] = useState(Date.now() / 1000);
-    useEffect(() => {
-      const id = setInterval(() => setNow(Date.now() / 1000), 200);
-      return () => clearInterval(id);
-    }, [deadlineTs]);
-    if (!deadlineTs) return seconds;
-    return Math.max(0, Math.ceil(deadlineTs - now));
-  }
-
   const createRoom = async () => {
-    const base = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000';
+    setErrorMsg('');
     try {
-      const res = await fetch(`${base}/room`, { method: 'POST' });
+      const res = await fetch(`${backendBase}/room`, { method: 'POST' });
+      if (!res.ok) throw new Error('Failed to create room');
       const data = await res.json();
       if (data.room) setRoom(data.room);
-    } catch {}
+      setBackendStatus('ok');
+    } catch (e) {
+      setBackendStatus('down');
+      setErrorMsg('Can\'t reach the game server. Please try again in a moment.');
+    }
   };
 
   const joinRoom = (code, name) => {
@@ -127,12 +166,18 @@ export default function App() {
           <p className="text-slate-600 mt-1">Join a room from different devices. 30s per turn. +15 for a valid movie, -5 on pass/timeout. Game ends at a turn limit or after a full round.</p>
         </header>
 
+        {backendStatus === 'down' && (
+          <div className="max-w-3xl mx-auto mb-4 p-3 rounded-md border border-amber-300 bg-amber-50 text-amber-800">
+            The game server is currently unreachable. You can still prepare your name and room code. We\'ll reconnect automatically.
+          </div>
+        )}
+
         {!room || !playerId ? (
           <Lobby
             onCreateRoom={createRoom}
             onJoin={joinRoom}
             onSetMaxTurns={setMaxTurns}
-            backendConnected={true}
+            backendConnected={backendStatus === 'ok'}
           />
         ) : !state.gameStarted ? (
           <div className="space-y-4">
@@ -167,6 +212,7 @@ export default function App() {
                   Start Game
                 </button>
               </div>
+              {errorMsg && <div className="mt-3 text-sm text-red-600">{errorMsg}</div>}
             </div>
           </div>
         ) : (
@@ -198,6 +244,10 @@ export default function App() {
             </div>
           </>
         )}
+
+        <footer className="max-w-3xl mx-auto mt-8 text-sm text-slate-500">
+          If you’d like, we can next switch file-based persistence to a database, add validation against a real movie API, or add room ownership/host controls.
+        </footer>
       </div>
     </div>
   );
