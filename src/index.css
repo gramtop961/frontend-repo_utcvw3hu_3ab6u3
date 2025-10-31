@@ -1,0 +1,8 @@
+/* Tailwind directives if available; safe to include even if not processed */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Fallback basic styles so it looks acceptable without Tailwind build */
+html, body, #root { height: 100%; }
+body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Inter, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji"; background: #f8fafc; }
